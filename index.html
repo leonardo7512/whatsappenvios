@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gestor Aromatización + Notas CRM</title>
+    <style>
+        :root { --primary: #008069; --bg: #eef2f5; --note-bg: #fff8e1; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 900px; margin: 0 auto; padding: 20px; background-color: var(--bg); color: #333; }
+        
+        .card { background: white; padding: 25px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); margin-bottom: 20px; }
+        
+        textarea#msgTemplate { width: 100%; height: 100px; padding: 12px; border: 1px solid #ccc; border-radius: 8px; font-family: inherit; resize: none; margin-top: 5px;}
+        
+        .controls { display: flex; gap: 15px; align-items: center; margin-bottom: 15px; }
+        input[type="file"] { flex: 1; padding: 12px; border: 2px dashed #ccc; border-radius: 8px; background: #fafafa; }
+        .btn-save { background: #007bff; color: white; border: none; padding: 12px 25px; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 0.9rem; box-shadow: 0 2px 5px rgba(0,123,255,0.3); transition: 0.2s; }
+        .btn-save:hover { background: #0056b3; transform: translateY(-2px); }
+
+        /* Estilos de la Lista */
+        .list-container { max-height: 600px; overflow-y: auto; background: white; border-radius: 8px; border: 1px solid #e0e0e0; }
+        
+        .row { padding: 15px; border-bottom: 1px solid #f0f0f0; display: flex; flex-wrap: wrap; gap: 15px; align-items: center; transition: background 0.1s; }
+        .row:hover { background-color: #fcfcfc; }
+        .row.sent { background-color: #e8f5e9; } /* Verde claro si enviado */
+
+        /* Columnas */
+        .col-info { flex: 1; min-width: 150px; }
+        .col-note { flex: 2; min-width: 200px; }
+        .col-action { flex: 0 0 auto; }
+
+        .client-id { font-size: 0.8rem; color: #999; }
+        .phone-display { font-family: monospace; background: #eee; padding: 2px 6px; border-radius: 4px; font-weight: 600; color: #555; }
+
+        /* Input de Notas */
+        .note-input { width: 100%; padding: 8px 12px; border: 1px solid #ddd; border-radius: 6px; background-color: var(--note-bg); font-family: inherit; font-size: 0.9rem; transition: border 0.2s; }
+        .note-input:focus { border-color: #fbc02d; outline: none; background-color: #fff; }
+
+        /* Botones */
+        .btn-wa { background: #25D366; color: white; text-decoration: none; padding: 8px 20px; border-radius: 20px; font-weight: bold; font-size: 0.9rem; display: inline-block; transition: 0.2s; }
+        .btn-wa:hover { background: #1ebc57; transform: translateY(-2px); box-shadow: 0 4px 8px rgba(37,211,102,0.3); }
+        
+        .badge-sent { background: #c8e6c9; color: #2e7d32; padding: 6px 12px; border-radius: 20px; font-size: 0.8rem; font-weight: bold; border: 1px solid #a5d6a7; display: inline-block; }
+
+    </style>
+</head>
+<body>
+
+    <div class="card">
+        <h2 style="margin-top:0; color:var(--primary);">📊 Gestor Aromatización + Notas</h2>
+        
+        <div class="controls">
+            <input type="file" id="csvFile" accept=".csv">
+            <button class="btn-save" onclick="guardarAvance()">💾 Guardar Avance con Notas</button>
+        </div>
+
+        <label><strong>Mensaje Predeterminado:</strong></label>
+        <textarea id="msgTemplate">Hola! Gusto en saludarte 👋
+Te escribo para retomar contacto y contarte que seguimos full con soluciones de Aromatización Ambiental.
+
+¿Te gustaría que te comparta el catálogo actualizado?</textarea>
+        <div id="stats" style="margin-top:10px; font-size:0.9rem; color:#666;">Esperando archivo...</div>
+    </div>
+
+    <div class="list-container" id="list">
+        </div>
+
+<script>
+    let clientes = [];
+    let headersGlobal = [];
+
+    document.getElementById('csvFile').addEventListener('change', cargarArchivo);
+
+    function cargarArchivo(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function(evt) { parsearCSV(evt.target.result); };
+        reader.readAsText(file);
+    }
+
+    // Parser CSV que respeta comillas (importante para las notas)
+    function parseCSVLine(text) {
+        let arr = []; let quote = false; let col = "";
+        for (let i=0; i<text.length; i++) {
+            let c = text[i];
+            if (c === '"') { quote = !quote; continue; }
+            if (c === ',' && !quote) { arr.push(col); col = ""; continue; }
+            col += c;
+        }
+        arr.push(col);
+        return arr;
+    }
+
+    function parsearCSV(texto) {
+        const lineas = texto.split(/\r\n|\n/);
+        if (lineas.length < 2) return;
+
+        headersGlobal = parseCSVLine(lineas[0]);
+        
+        // Asegurar que existan nuestras columnas personalizadas en la cabecera
+        // 1. Estado, 2. Fecha, 3. Notas
+        if (!headersGlobal.includes("EstadoEnvio")) headersGlobal.push("EstadoEnvio");
+        if (!headersGlobal.includes("FechaEnvio")) headersGlobal.push("FechaEnvio");
+        if (!headersGlobal.includes("Notas")) headersGlobal.push("Notas");
+
+        clientes = [];
+        let count = 0;
+
+        // Índices para leer datos si existen del guardado anterior
+        let idxStatus = headersGlobal.indexOf("EstadoEnvio");
+        let idxDate = headersGlobal.indexOf("FechaEnvio");
+        let idxNote = headersGlobal.indexOf("Notas");
+
+        for (let i = 1; i < lineas.length; i++) {
+            if (!lineas[i].trim()) continue;
+            let cols = parseCSVLine(lineas[i]);
+            
+            // --- MODO ASPIRADORA DE TELÉFONOS ---
+            let bestPhone = "";
+            // Buscar en todas las columnas excepto las de control
+            for (let j=0; j<cols.length; j++) {
+                if (j === idxStatus || j === idxNote || j === idxDate) continue; 
+                
+                let cell = (cols[j] || "").split(":::")[0]; // Limpiar basura Google
+                let clean = cell.replace(/[^0-9]/g, '');
+                
+                if (clean.length >= 7 && clean.length <= 15) {
+                    if (clean.length > bestPhone.length) bestPhone = clean;
+                }
+            }
+
+            if (bestPhone) {
+                // Recuperar datos previos si existen
+                let estado = (idxStatus !== -1) ? cols[idxStatus] : "";
+                let nota = (idxNote !== -1) ? cols[idxNote] : ""; // Aquí recuperamos la nota
+
+                clientes.push({
+                    originalCols: cols, // Guardamos la data cruda
+                    telefono: bestPhone,
+                    estado: estado,
+                    nota: nota,
+                    id: i
+                });
+                count++;
+            }
+        }
+
+        renderizar();
+        document.getElementById('stats').innerText = `✅ ${count} Clientes cargados.`;
+    }
+
+    function renderizar() {
+        const container = document.getElementById('list');
+        container.innerHTML = '';
+        const msgTemplate = document.getElementById('msgTemplate').value;
+        const fragment = document.createDocumentFragment();
+
+        clientes.forEach((c, index) => {
+            const row = document.createElement('div');
+            const enviado = (c.estado === "ENVIADO");
+            row.className = `row ${enviado ? 'sent' : ''}`;
+            
+            let link = `https://web.whatsapp.com/send?phone=${c.telefono}&text=${encodeURIComponent(msgTemplate)}`;
+            
+            let botonHtml = enviado 
+                ? `<span class="badge-sent">Enviado</span>`
+                : `<a href="${link}" target="_blank" class="btn-wa" onclick="marcarEnvio(${index}, this)">Enviar</a>`;
+
+            // Input de notas: Al escribir (oninput) actualizamos la memoria
+            let noteInput = `<input type="text" class="note-input" 
+                placeholder="Escribe una nota aquí..." 
+                value="${c.nota || ''}" 
+                oninput="actualizarNota(${index}, this.value)">`;
+
+            row.innerHTML = `
+                <div class="col-info">
+                    <div class="client-id">#${index + 1}</div>
+                    <div class="phone-display">${c.telefono}</div>
+                </div>
+                <div class="col-note">
+                    ${noteInput}
+                </div>
+                <div class="col-action">
+                    ${botonHtml}
+                </div>
+            `;
+            fragment.appendChild(row);
+        });
+        container.appendChild(fragment);
+    }
+
+    function actualizarNota(index, texto) {
+        // Guardar en memoria inmediatamente
+        clientes[index].nota = texto;
+        
+        // Actualizar también la fila original para la exportación
+        let idxNote = headersGlobal.indexOf("Notas");
+        // Rellenar si falta espacio
+        while(clientes[index].originalCols.length <= idxNote) {
+            clientes[index].originalCols.push("");
+        }
+        clientes[index].originalCols[idxNote] = texto;
+    }
+
+    function marcarEnvio(index, btn) {
+        let row = btn.closest('.row');
+        row.classList.add('sent');
+        btn.parentNode.innerHTML = `<span class="badge-sent">Recién Enviado</span>`;
+        
+        clientes[index].estado = "ENVIADO";
+        
+        // Actualizar para exportación
+        let idxStatus = headersGlobal.indexOf("EstadoEnvio");
+        let idxDate = headersGlobal.indexOf("FechaEnvio");
+        
+        while(clientes[index].originalCols.length <= Math.max(idxStatus, idxDate)) {
+            clientes[index].originalCols.push("");
+        }
+        clientes[index].originalCols[idxStatus] = "ENVIADO";
+        clientes[index].originalCols[idxDate] = new Date().toLocaleDateString();
+    }
+
+    function guardarAvance() {
+        let csvContent = "data:text/csv;charset=utf-8,\uFEFF"; // BOM
+        csvContent += headersGlobal.join(",") + "\n"; // Cabeceras
+
+        clientes.forEach(c => {
+            // Reconstruimos la fila con cuidado de las comillas
+            let rowStr = c.originalCols.map(val => {
+                let s = (val || "").toString();
+                // Si el texto tiene comas (común en notas), comillas o saltos, hay que envolverlo
+                if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+                    return `"${s.replace(/"/g, '""')}"`; // Escapar comillas dobles
+                }
+                return s;
+            }).join(",");
+            csvContent += rowStr + "\n";
+        });
+
+        let link = document.createElement("a");
+        link.href = encodeURI(csvContent);
+        link.download = "clientes_aromatizacion_con_notas.csv";
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    }
+</script>
+
+</body>
+</html>
